@@ -17,6 +17,7 @@ import time
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, IntProperty, PointerProperty
+from mathutils import Vector
 
 from .check_mesh import _report_lines, _select_problems, check_mesh
 
@@ -80,8 +81,23 @@ def _material_names(obj):
     return names
 
 
+def _unit_meters(scene):
+    if scene.unit_settings.system == "NONE":
+        return 1.0
+    return float(scene.unit_settings.scale_length) or 1.0
+
+
+def _world_extent(obj):
+    corners = [obj.matrix_world @ Vector(corner) for corner in obj.bound_box]
+    xs = [corner.x for corner in corners]
+    ys = [corner.y for corner in corners]
+    zs = [corner.z for corner in corners]
+    return max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+
+
 def mesh_payload(obj, depsgraph, apply_modifiers):
     materials = _material_names(obj)
+    unit_meters = _unit_meters(bpy.context.scene)
     if apply_modifiers:
         evaluated = obj.evaluated_get(depsgraph)
         mesh = evaluated.to_mesh()
@@ -91,6 +107,8 @@ def mesh_payload(obj, depsgraph, apply_modifiers):
                 "verts": len(mesh.vertices),
                 "sharp": _sharp_edge_pairs(mesh),
                 "materials": materials,
+                "size": _world_extent(evaluated),
+                "unit_meters": unit_meters,
             }
         finally:
             evaluated.to_mesh_clear()
@@ -99,6 +117,8 @@ def mesh_payload(obj, depsgraph, apply_modifiers):
         "verts": len(obj.data.vertices),
         "sharp": _sharp_edge_pairs(obj.data),
         "materials": materials,
+        "size": _world_extent(obj),
+        "unit_meters": unit_meters,
     }
 
 
@@ -109,20 +129,6 @@ def ensure_fbx_exporter():
     addon_utils.enable("io_scene_fbx")
     if not hasattr(bpy.ops.export_scene, "fbx"):
         raise SendToMayaError("The FBX exporter is not available")
-
-
-def _fbx_global_scale(scene):
-    """Cancel the exporter's meter-to-centimeter scale.
-
-    FBX_SCALE_NONE multiplies the scene by 100, so a Blender mesh arrives in
-    Maya a hundred times bigger. Dividing it back out keeps Blender numbers.
-    """
-    ensure_fbx_exporter()
-    from io_scene_fbx.fbx_utils import units_blender_to_fbx_factor
-    factor = units_blender_to_fbx_factor(scene)
-    if not factor:
-        return 1.0
-    return 1.0 / factor
 
 
 def _delete_objects(objects):
@@ -252,7 +258,7 @@ def export_fbx(context, meshes, filepath, apply_modifiers, apply_transforms, zer
             bake_space_transform=True,
             axis_forward="-Z",
             axis_up="Y",
-            global_scale=_fbx_global_scale(context.scene),
+            global_scale=1.0,
             bake_anim=False,
             add_leaf_bones=False,
             path_mode="AUTO",
@@ -603,7 +609,18 @@ def _send():
     materials_before = material_snapshot()
     before = set(cmds.ls(long=True, type="mesh") or [])
     mel_try("FBXImportMode -v add")
-    mel_try("FBXImportScaleFactor 1")
+    unit = cmds.currentUnit(query=True, linear=True)
+    selector = {
+        "mm": "Millimeters",
+        "cm": "Centimeters",
+        "m": "Meters",
+        "km": "Kilometers",
+        "in": "Inches",
+        "ft": "Feet",
+        "yd": "Yards",
+    }.get(unit, "Centimeters")
+    mel_try('FBXProperty Import|AdvOptGrp|UnitsGrp|ScaleConversion -v true')
+    mel_try('FBXProperty Import|AdvOptGrp|UnitsGrp|UnitsSelector -v %s' % selector)
     mel_try("FBXImportUnlockNormals -v false")
     mel_try("FBXImportHardEdges -v true")
     mel_try("FBXImportSmoothingGroups -v true")
@@ -646,6 +663,7 @@ def _send():
             notes.append("no Maya mesh for %s" % item["name"])
             continue
         unused.remove(shape)
+        match_world_size(shape, item)
         notes.extend(restore_mesh(shape, item))
         adopted = None
         if len(already.get(item["name"]) or []) > 1:
@@ -701,6 +719,52 @@ def run():
     finally:
         for name, previous in saved:
             restore_fbx_bool(name, previous)
+
+def maya_units_per_meter():
+    import maya.cmds as cmds
+    unit = cmds.currentUnit(query=True, linear=True)
+    return {
+        "mm": 1000.0,
+        "millimeter": 1000.0,
+        "cm": 100.0,
+        "centimeter": 100.0,
+        "m": 1.0,
+        "meter": 1.0,
+        "km": 0.001,
+        "in": 39.37007874015748,
+        "inch": 39.37007874015748,
+        "ft": 3.280839895013123,
+        "foot": 3.280839895013123,
+        "yd": 1.0936132983377078,
+        "yard": 1.0936132983377078,
+    }.get(unit, 100.0)
+
+def match_world_size(shape, item):
+    """Keep Blender real-world size in Maya's working units.
+
+    FBX import prefs often convert to meters while the scene stays in
+    centimeters, which leaves the mesh a hundred times too small.
+    """
+    import maya.cmds as cmds
+    expected = float(item.get("size") or 0.0) * float(item.get("unit_meters") or 1.0) * maya_units_per_meter()
+    parent = (cmds.listRelatives(shape, parent=True, fullPath=True) or [None])[0]
+    if expected < 1e-8 or not parent:
+        return
+    bb = cmds.exactWorldBoundingBox(parent)
+    actual = max(abs(bb[3] - bb[0]), abs(bb[4] - bb[1]), abs(bb[5] - bb[2]))
+    if actual < 1e-8:
+        return
+    ratio = expected / actual
+    if abs(ratio - 1.0) < 0.02:
+        return
+    sx, sy, sz = cmds.getAttr(parent + ".scale")[0]
+    tx, ty, tz = cmds.getAttr(parent + ".translate")[0]
+    cmds.setAttr(parent + ".scale", sx * ratio, sy * ratio, sz * ratio)
+    cmds.setAttr(parent + ".translate", tx * ratio, ty * ratio, tz * ratio)
+    try:
+        cmds.makeIdentity(parent, apply=True, translate=False, rotate=False, scale=True)
+    except Exception:
+        pass
 
 def restore_mesh(shape, item):
     import maya.api.OpenMaya as om
