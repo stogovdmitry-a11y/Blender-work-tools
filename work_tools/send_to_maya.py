@@ -264,6 +264,8 @@ def export_fbx(context, meshes, filepath, apply_modifiers, apply_transforms, zer
             path_mode="AUTO",
             embed_textures=False,
             use_custom_props=False,
+            colors_type="SRGB",
+            prioritize_active_color=True,
         )
     finally:
         for obj in context.view_layer.objects:
@@ -288,6 +290,7 @@ fbx_path = __FBX_PATH__
 result_path = __RESULT_PATH__
 payload = json.loads(__PAYLOAD__)
 remove_materials = __REMOVE_MATERIALS__
+show_vertex_colors_on_send = __SHOW_VERTEX_COLORS__
 
 def write_result(text):
     temporary = result_path + ".part"
@@ -537,11 +540,16 @@ def restore_fbx_bool(name, previous):
     except Exception:
         pass
 
-def existing_transforms():
+def existing_meshes():
+    """Mesh transforms that were in the scene before this import, by short name."""
     found = {}
     import maya.cmds as cmds
-    for node in cmds.ls(long=True, type="transform") or []:
-        found.setdefault(leaf_name(node), []).append(node)
+    for shape in cmds.ls(long=True, type="mesh", noIntermediate=True) or []:
+        parents = cmds.listRelatives(shape, parent=True, fullPath=True) or []
+        if not parents:
+            continue
+        parent = parents[0]
+        found.setdefault(leaf_name(parent), []).append(parent)
     return found
 
 def is_imported_name(short, name):
@@ -552,10 +560,29 @@ def is_imported_name(short, name):
     tail = short[len(name):]
     return tail.isdigit() or tail.startswith("FBXASC")
 
-def adopt_shape(shape, item, existing):
-    """Put the imported shape on the transform that already uses this name."""
+def delete_import_host(node, pending_shapes, preexisting):
+    """Remove the FBX node after its shape has moved onto the old mesh.
+
+    Intermediate shapes stay behind, so an empty-children check leaves a
+    second mesh in the outliner.
+    """
     import maya.cmds as cmds
-    matches = [node for node in (existing.get(item["name"]) or []) if cmds.objExists(node)]
+    pending = set(pending_shapes)
+    while node and cmds.objExists(node) and node not in preexisting:
+        descendents = cmds.listRelatives(node, allDescendents=True, fullPath=True, type="mesh") or []
+        if any(shape in pending for shape in descendents):
+            break
+        parent = (cmds.listRelatives(node, parent=True, fullPath=True) or [None])[0]
+        cmds.delete(node)
+        node = parent
+
+def adopt_shape(shape, item, existing, pending_shapes, preexisting):
+    """Put the imported shape on the mesh that already uses this name."""
+    import maya.cmds as cmds
+    matches = []
+    for node in existing.get(item["name"]) or []:
+        if cmds.objExists(node):
+            matches.append(cmds.ls(node, long=True)[0])
     new_parent = (cmds.listRelatives(shape, parent=True, fullPath=True) or [None])[0]
     if len(matches) != 1 or not new_parent or matches[0] == new_parent:
         return None
@@ -585,9 +612,7 @@ def adopt_shape(shape, item, existing):
             assign_shading_engine(moved, engine)
         except Exception:
             pass
-    children = cmds.listRelatives(new_parent, children=True) or []
-    if not children and cmds.objExists(new_parent):
-        cmds.delete(new_parent)
+    delete_import_host(new_parent, pending_shapes, preexisting)
     return old
 
 def _send():
@@ -604,7 +629,8 @@ def _send():
         except Exception:
             pass
 
-    already = existing_transforms()
+    already = existing_meshes()
+    preexisting = set(cmds.ls(long=True, type="transform") or [])
     old_material_names = set(leaf_name(node) for node in (cmds.ls(materials=True) or []))
     materials_before = material_snapshot()
     before = set(cmds.ls(long=True, type="mesh") or [])
@@ -630,9 +656,20 @@ def _send():
     mel_try("FBXImportLights -v false")
     mel_try("FBXImportMaterials -v false")
     mel_try("FBXImportTextures -v false")
+    mel_try("FBXProperty Import|IncludeGrp|Geometry|Geometry|ColorSet -v true")
+    mel_try("FBXProperty Import|IncludeGrp|Geometry|ColorSet -v true")
     mel.eval('FBXImport -f "%s"' % fbx_path.replace("\\", "/"))
     after = set(cmds.ls(long=True, type="mesh") or [])
-    shapes = [shape for shape in after if shape not in before]
+    shapes = []
+    for shape in after:
+        if shape in before:
+            continue
+        try:
+            if cmds.getAttr(shape + ".intermediateObject"):
+                continue
+        except Exception:
+            pass
+        shapes.append(shape)
     if not shapes:
         raise RuntimeError("Maya imported the file but no new mesh appeared")
 
@@ -670,9 +707,9 @@ def _send():
             notes.append("several objects named %s, imported a new one" % item["name"])
         else:
             try:
-                adopted = adopt_shape(shape, item, already)
-            except Exception:
-                notes.append("could not update %s" % item["name"])
+                adopted = adopt_shape(shape, item, already, unused, preexisting)
+            except Exception as exc:
+                notes.append("could not update %s: %s" % (item["name"], exc))
                 adopted = None
         if adopted:
             transforms.append(adopted)
@@ -695,6 +732,8 @@ def _send():
                 shape_now = relatives[-1]
         if reuse_existing_materials(shape_now, wanted, old_material_names) and transforms:
             kept_transforms.append(transforms[-1])
+        if show_vertex_colors_on_send and show_vertex_colors(shape_now):
+            notes.append("%s vertex colors are shown in the viewport" % item["name"])
         restored += 1
 
     for node in fresh:
@@ -766,6 +805,39 @@ def match_world_size(shape, item):
     except Exception:
         pass
 
+def show_vertex_colors(shape):
+    """Turn on the imported color set in the viewport.
+
+    Maya keeps vertex colors, but shaded view hides them until the shape
+    displays its current color set.
+    """
+    import maya.cmds as cmds
+
+    try:
+        sets = cmds.polyColorSet(shape, query=True, allColorSets=True) or []
+    except Exception:
+        return False
+    if not sets:
+        return False
+    chosen = sets[0]
+    for name in sets:
+        if str(name).lower() == "color":
+            chosen = name
+            break
+    try:
+        cmds.polyColorSet(shape, currentColorSet=True, colorSet=chosen)
+    except Exception:
+        pass
+    try:
+        cmds.setAttr(shape + ".displayColors", 1)
+    except Exception:
+        return False
+    try:
+        cmds.polyOptions(colorShadedDisplay=True, colorMaterialChannel="ambientDiffuse")
+    except Exception:
+        pass
+    return True
+
 def restore_mesh(shape, item):
     import maya.api.OpenMaya as om
     import maya.cmds as cmds
@@ -816,7 +888,7 @@ except Exception:
 '''
 
 
-def write_maya_script(fbx_path, payload, remove_materials):
+def write_maya_script(fbx_path, payload, remove_materials, show_vertex_colors):
     directory = tempfile.mkdtemp(prefix="work_tools_maya_")
     script_path = os.path.join(directory, "send.py")
     result_path = os.path.join(directory, "result.txt")
@@ -826,6 +898,7 @@ def write_maya_script(fbx_path, payload, remove_materials):
         .replace("__RESULT_PATH__", json.dumps(result_path))
         .replace("__PAYLOAD__", json.dumps(json.dumps(payload)))
         .replace("__REMOVE_MATERIALS__", "True" if remove_materials else "False")
+        .replace("__SHOW_VERTEX_COLORS__", "True" if show_vertex_colors else "False")
     )
     with open(script_path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(script)
@@ -889,7 +962,7 @@ def read_result(path):
         return handle.read()
 
 
-def prepare_send(context, apply_modifiers, apply_transforms, zero_location, remove_materials):
+def prepare_send(context, apply_modifiers, apply_transforms, zero_location, remove_materials, show_vertex_colors):
     meshes = selected_meshes(context)
     if not meshes:
         raise SendToMayaError("Select at least one mesh")
@@ -905,7 +978,7 @@ def prepare_send(context, apply_modifiers, apply_transforms, zero_location, remo
     fbx_handle.close()
     try:
         export_fbx(context, meshes, fbx_path, apply_modifiers, apply_transforms, zero_location, remove_materials)
-        script_path, result_path = write_maya_script(fbx_path, payload, remove_materials)
+        script_path, result_path = write_maya_script(fbx_path, payload, remove_materials, show_vertex_colors)
     except Exception:
         cleanup_send(fbx_path, None, None)
         raise
@@ -964,6 +1037,11 @@ class WorkToolsMayaSettings(bpy.types.PropertyGroup):
         description="Do not add Blender materials to the Maya scene. A material that is already there, with the same name, is used. Anything the import creates is deleted",
         default=True,
     )
+    show_vertex_colors: BoolProperty(
+        name="Show Vertex Colors",
+        description="Turn on vertex color display in the Maya viewport for the meshes that were just sent",
+        default=False,
+    )
     check_mesh: BoolProperty(
         name="Check Mesh",
         description="Run Check Mesh before sending. Unwelded vertices, extra UV channels, or n-gons cancel the send",
@@ -997,6 +1075,7 @@ class OBJECT_OT_send_to_maya(bpy.types.Operator):
                 settings.apply_transforms,
                 settings.zero_location,
                 settings.remove_materials,
+                settings.show_vertex_colors,
             )
         except SendToMayaError as exc:
             self.report({"WARNING"}, str(exc))
@@ -1138,6 +1217,7 @@ class VIEW3D_PT_send_to_maya(bpy.types.Panel):
         col.prop(settings, "apply_transforms")
         col.prop(settings, "zero_location")
         col.prop(settings, "remove_materials")
+        col.prop(settings, "show_vertex_colors")
         col.prop(settings, "check_mesh")
         col.operator(OBJECT_OT_copy_maya_port_command.bl_idname, icon="COPYDOWN")
         col.separator()
