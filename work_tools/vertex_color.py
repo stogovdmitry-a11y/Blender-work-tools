@@ -12,57 +12,106 @@ import bpy
 import bmesh
 from bpy.props import EnumProperty, IntProperty, PointerProperty, StringProperty
 
-# Green byte for each zone on the body chart. Goggles uses the same value as
-# SpikesLegUpperRight.
-PARTS = {
-    "HEAD": (
-        ("Head", 255),
-        ("Haircut", 147),
-        ("EarRight", 168),
-        ("EarLeft", 153),
-        ("EyeRight", 180),
-        ("EyeLeft", 240),
-        ("Nose", 183),
-        ("UpperNeck", 186),
-        ("LowerNeck", 234),
-        ("Tongue", 144),
-        ("FacialHair", 150),
-        ("Goggles", 225),
-    ),
-    "TORSO": (
-        ("ShoulderRight", 213),
-        ("ShoulderLeft", 210),
-        ("Chest", 189),
-        ("Stomach", 237),
-        ("Pelvis", 165),
-    ),
-    "ARMS": (
-        ("BicepRight", 243),
-        ("BicepLeft", 246),
-        ("ElbowRight", 219),
-        ("ElbowLeft", 198),
-        ("WristRight", 195),
-        ("WristLeft", 216),
-        ("HandRight", 252),
-        ("HandLeft", 249),
-        ("SpikesArmUpperRight", 177),
-        ("SpikesArmLowerRight", 222),
-        ("SpikesArmUpperLeft", 204),
-        ("SpikesArmLowerLeft", 162),
-    ),
-    "LEGS": (
-        ("HipRight", 207),
-        ("HipLeft", 228),
-        ("ShinRight", 171),
-        ("ShinLeft", 156),
-        ("FootRight", 231),
-        ("FootLeft", 192),
-        ("SpikesLegUpperRight", 225),
-        ("SpikesLegLowerRight", 174),
-        ("SpikesLegUpperLeft", 201),
-        ("SpikesLegLowerLeft", 159),
-    ),
-}
+# Green byte for each zone. Body is the base mesh. Outfits is clothing.
+# Goggles uses the same value as SpikesLegUpperRight.
+# Each catalog is (region id, label, parts).
+CATALOGS = (
+    ("BODY", "Body", (
+        ("BODY_HEAD", "Head", (
+            ("Head", 255),
+            ("Haircut", 147),
+            ("EarRight", 168),
+            ("EarLeft", 153),
+            ("EyeRight", 180),
+            ("EyeLeft", 240),
+            ("Nose", 183),
+            ("UpperNeck", 186),
+            ("LowerNeck", 234),
+            ("Tongue", 144),
+            ("FacialHair", 150),
+            ("Goggles", 225),
+        )),
+        ("BODY_TORSO", "Torso", (
+            ("ShoulderRight", 213),
+            ("ShoulderLeft", 210),
+            ("Chest", 189),
+            ("Stomach", 237),
+            ("Pelvis", 165),
+        )),
+        ("BODY_ARMS", "Arms", (
+            ("BicepRight", 243),
+            ("BicepLeft", 246),
+            ("ElbowRight", 219),
+            ("ElbowLeft", 198),
+            ("WristRight", 195),
+            ("WristLeft", 216),
+            ("HandRight", 252),
+            ("HandLeft", 249),
+            ("SpikesArmUpperRight", 177),
+            ("SpikesArmLowerRight", 222),
+            ("SpikesArmUpperLeft", 204),
+            ("SpikesArmLowerLeft", 162),
+        )),
+        ("BODY_LEGS", "Legs", (
+            ("HipRight", 207),
+            ("HipLeft", 228),
+            ("ShinRight", 171),
+            ("ShinLeft", 156),
+            ("FootRight", 231),
+            ("FootLeft", 192),
+            ("SpikesLegUpperRight", 225),
+            ("SpikesLegLowerRight", 174),
+            ("SpikesLegUpperLeft", 201),
+            ("SpikesLegLowerLeft", 159),
+        )),
+    )),
+    ("OUTFITS", "Outfits", (
+        ("OUTFIT_GEAR", "Gear", (
+            ("Goggles", 225),
+            ("ImplantRight", 1),
+            ("ImplantLeft", 81),
+            ("Scarf", 78),
+            ("AugmenticArmRight", 93),
+            ("AugmenticArmLeft", 60),
+            ("BeltExtraRight", 3),
+            ("BeltExtraLeft", 96),
+            ("AugmenticLegRight", 99),
+            ("AugmenticLegLeft", 45),
+        )),
+        ("OUTFIT_SUIT", "Suit", (
+            ("Collar", 9),
+            ("UpperTorso", 69),
+            ("LowerTorso", 21),
+            ("UpperArmRight", 42),
+            ("UpperArmLeft", 18),
+            ("LowerArmRight", 15),
+            ("LowerArmLeft", 72),
+            ("CuffRight", 48),
+            ("CuffLeft", 24),
+            ("SpouldersRight", 6),
+            ("SpouldersLeft", 54),
+            ("UpperGloveRight", 51),
+            ("UpperGloveLeft", 84),
+            ("LowerGloveRight", 12),
+            ("LowerGloveLeft", 30),
+            ("Belt", 75),
+            ("OutfitExtra", 87),
+        )),
+        ("OUTFIT_FUR", "Fur", (
+            ("FurCollar", 27),
+            ("FurExtra", 63),
+        )),
+        ("OUTFIT_LEGS", "Legs", (
+            ("PelvisLeg", 102),
+            ("UpperLegRight", 57),
+            ("UpperLegLeft", 33),
+            ("LowerLegRight", 36),
+            ("LowerLegLeft", 90),
+            ("BootRight", 66),
+            ("BootLeft", 39),
+        )),
+    )),
+)
 
 
 class VertexColorError(Exception):
@@ -251,26 +300,46 @@ def select_green_value(mesh, name, green):
     return len(chosen)
 
 
+def _regions(set_id):
+    for key, _label, regions in CATALOGS:
+        if key == set_id:
+            return regions
+    return CATALOGS[0][2]
+
+
+def _parts_for(set_id, region_id):
+    for key, _label, parts in _regions(set_id):
+        if key == region_id:
+            return parts
+    return _regions(set_id)[0][2]
+
+
+def _region_items(self, _context):
+    return [(key, label, "") for key, label, _parts in _regions(self.set)]
+
+
 def _part_items(self, _context):
-    region = self.region if self.region in PARTS else "HEAD"
-    return [(name, f"{name} ({value})", "") for name, value in PARTS[region]]
+    return [(name, f"{name} ({value})", "") for name, value in _parts_for(self.set, self.region)]
 
 
-def _use_part(settings):
-    for name, value in PARTS.get(settings.region, ()):
-        if name == settings.part:
-            settings.green = value
-            return
+def _on_set(self, _context):
+    region_id, _label, parts = _regions(self.set)[0]
+    self.region = region_id
+    self.part = parts[0][0]
+    self.green = parts[0][1]
 
 
 def _on_region(self, _context):
-    parts = PARTS[self.region]
+    parts = _parts_for(self.set, self.region)
     self.part = parts[0][0]
     self.green = parts[0][1]
 
 
 def _on_part(self, _context):
-    _use_part(self)
+    for name, value in _parts_for(self.set, self.region):
+        if name == self.part:
+            self.green = value
+            return
 
 
 class VertexColorSettings(bpy.types.PropertyGroup):
@@ -279,16 +348,20 @@ class VertexColorSettings(bpy.types.PropertyGroup):
         description="Color attribute to write. Created as a byte color if it does not exist",
         default="Color",
     )
+    set: EnumProperty(
+        name="Set",
+        description="Base body or clothing",
+        items=(
+            ("BODY", "Body", "Base body"),
+            ("OUTFITS", "Outfits", "Clothing"),
+        ),
+        default="BODY",
+        update=_on_set,
+    )
     region: EnumProperty(
         name="Region",
-        description="Body region. The part list shows only this region",
-        items=(
-            ("HEAD", "Head", ""),
-            ("TORSO", "Torso", ""),
-            ("ARMS", "Arms", ""),
-            ("LEGS", "Legs", ""),
-        ),
-        default="HEAD",
+        description="Part of the chosen set. The part list shows only this region",
+        items=_region_items,
         update=_on_region,
     )
     part: EnumProperty(
@@ -427,6 +500,7 @@ class VIEW3D_PT_vertex_color(bpy.types.Panel):
         else:
             col.label(text="Target is the active mesh")
             col.prop(settings, "attribute", text="Attribute")
+        col.prop(settings, "set")
         col.prop(settings, "region")
         col.prop(settings, "part")
         col.prop(settings, "green")

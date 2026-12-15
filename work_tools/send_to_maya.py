@@ -1123,7 +1123,8 @@ class VIEW3D_PT_send_to_maya(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Work Tools"
-    bl_order = 4
+    # Stays last. Sending to Maya is the end of the pipeline.
+    bl_order = 100
 
     def draw(self, context):
         layout = self.layout
