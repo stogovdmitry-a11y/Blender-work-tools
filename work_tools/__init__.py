@@ -7,7 +7,7 @@ the menu below. Panels go in the Work Tools sidebar tab.
 bl_info = {
     "name": "Work Tools",
     "author": "",
-    "version": (1, 4, 5),
+    "version": (1, 5, 0),
     "blender": (4, 5, 0),
     "location": "View3D > Sidebar > Work Tools",
     "description": "A set of working tools for Blender",
@@ -17,7 +17,7 @@ bl_info = {
 import bpy
 from bpy.types import Menu
 
-from . import check_mesh, seam_normals, send_to_maya, shrinkwrap, snap_uvs, snap_vertices, vertex_color
+from . import check_mesh, seam_normals, send_to_maya, shrinkwrap, snap_uvs, snap_vertices, uv_overlaps, vertex_color
 
 modules = (
     check_mesh,
@@ -26,6 +26,7 @@ modules = (
     shrinkwrap,
     snap_uvs,
     snap_vertices,
+    uv_overlaps,
     vertex_color,
 )
 
@@ -39,6 +40,7 @@ class VIEW3D_MT_work_tools(Menu):
         check_mesh.draw_object_menu(layout)
         shrinkwrap.draw_object_menu(layout)
         snap_uvs.draw_object_menu(layout)
+        uv_overlaps.draw_object_menu(layout)
         snap_vertices.draw_object_menu(layout)
         vertex_color.draw_object_menu(layout)
         send_to_maya.draw_object_menu(layout)

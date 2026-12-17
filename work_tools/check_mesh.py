@@ -195,7 +195,7 @@ class VIEW3D_PT_check_mesh(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Work Tools"
-    bl_order = 3
+    bl_order = 4
 
     def draw(self, context):
         layout = self.layout

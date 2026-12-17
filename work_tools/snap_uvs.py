@@ -210,6 +210,7 @@ class IMAGE_PT_snap_uvs(bpy.types.Panel):
     bl_space_type = "IMAGE_EDITOR"
     bl_region_type = "UI"
     bl_category = "Work Tools"
+    bl_order = 1
 
     @classmethod
     def poll(cls, context):
